@@ -524,7 +524,8 @@ class RepresentationManager:
                     else []
                 ),
             )
-            .order_by(models.Document.created_at.desc())
+            # A batch shares its timestamp. Break ties before filling the last slots.
+            .order_by(models.Document.created_at.desc(), models.Document.id.desc())
         )
 
         result = await db.execute(stmt)

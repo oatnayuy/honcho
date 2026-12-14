@@ -9,7 +9,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from src import models
-from src.crud.document import CreateDocumentsResult
+from src.crud.document import CreateDocumentsResult, query_documents_recent
 from src.crud.representation import RepresentationManager
 from src.schemas.configuration import (
     ResolvedConfiguration,
@@ -92,6 +92,50 @@ class TestRepresentationManagerSoftDelete:
         )
 
         return test_peer2, test_session, collection, manager
+
+    @pytest.mark.asyncio
+    async def test_recent_queries_break_timestamp_ties_before_limiting(
+        self,
+        db_session: AsyncSession,
+        sample_data: tuple[models.Workspace, models.Peer],
+    ) -> None:
+        """Tied rows at the context limit must not depend on the query plan."""
+        workspace, peer = sample_data
+        target, session, _, manager = await self._setup(db_session, workspace, peer)
+        timestamp = datetime(2026, 1, 1, tzinfo=UTC)
+        prefix = generate_nanoid(size=18)
+        # 50 frequent facts, 48 newer facts, then three tied for the last two slots.
+        for i in range(101):
+            db_session.add(
+                models.Document(
+                    id=f"{prefix}{i:03}",
+                    workspace_name=workspace.name,
+                    observer=peer.name,
+                    observed=target.name,
+                    session_name=session.name,
+                    content=f"fact {i}",
+                    times_derived=2 if i < 50 else 1,
+                    created_at=timestamp + timedelta(seconds=i + 1 if i < 98 else 0),
+                )
+            )
+        await db_session.flush()
+
+        # An index scan may already return ties in ID order by accident.
+        await db_session.execute(text("SET LOCAL enable_indexscan = off"))
+        await db_session.execute(text("SET LOCAL enable_bitmapscan = off"))
+        recent = await query_documents_recent(
+            db_session,
+            workspace.name,
+            observer=peer.name,
+            observed=target.name,
+            limit=100,
+        )
+        context = await manager.get_working_representation(
+            db=db_session, include_most_derived=True, max_observations=100
+        )
+        expected = {f"fact {i}" for i in range(101) if i != 98}
+        assert {doc.content for doc in recent} == expected
+        assert {obs.content for obs in context.explicit} == expected
 
     @pytest.mark.asyncio
     async def test_query_documents_recent_excludes_soft_deleted(

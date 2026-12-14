@@ -211,7 +211,10 @@ async def query_documents_recent(
     if session_name is not None:
         stmt = stmt.where(models.Document.session_name == session_name)
 
-    stmt = stmt.order_by(models.Document.created_at.desc()).limit(limit)
+    # Match the conclusions list when a batch shares its creation timestamp.
+    stmt = stmt.order_by(
+        models.Document.created_at.desc(), models.Document.id.desc()
+    ).limit(limit)
 
     result = await db.execute(stmt)
     return result.scalars().all()
